@@ -433,6 +433,9 @@ def test_training_job_checks_flags_and_evaluates_with_the_training_control_confi
     ev = (d / "eval_trained.sbatch").read_text()
     assert 'cfg_value "$CFG" run control_config' in ev and "export CONTROL_CONFIG" in ev
     assert ev.index("export CONTROL_CONFIG") < ev.index("serve_and_generate.sh --run-id")
+    # step 5: the comparison with the control run of [job] control_run_id, after scoring, never fatal
+    assert 'cfg_value "$CFG" job control_run_id' in ev
+    assert ev.index("python3 -m src.score") < ev.index("python3 -m src.compare_runs") < ev.rindex('exit "$GEN"')
     both = both_text
     setup, ctl, trn = (both.index("bash scripts/deltaai/slime_setup.sbatch"),
                        both.index("bash scripts/deltaai/serve_and_generate.sh --run-id \"$CTL_ID\""),

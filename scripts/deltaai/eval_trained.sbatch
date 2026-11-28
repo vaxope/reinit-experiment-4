@@ -21,7 +21,9 @@
 #      sampling, 81,920 cap, [server] dp_size model copies. Run id eval_<run>_step<N> (generate.py
 #      refuses any pin mismatch for eval_* ids); resubmitting continues where a time limit stopped it;
 #   4. score (src/score.py: rule v3 + lenient) and the mechanical checks (src/check_run.py).
-#      Comparison with the control run: python3 -m src.compare_runs (locally or here).
+#   5. if the control run ([job] control_run_id) is scored: src/compare_runs.py and
+#      src/compare_trajectories.py, written to runs/<run id>/compare_with_<control>.md and
+#      .._trajectories.md (the headline tables, from the two scored.jsonl files). Never fails the job.
 # Port of Experiment-3 @ 97e4706. Changes: the control config comes from the training config
 # (the 4B control, not the default file of the time), 4 GPUs (one model copy per GPU).
 #SBATCH --job-name=gar-eval-trained
@@ -101,5 +103,18 @@ source scripts/deltaai/common.sh
 HF_HUB_OFFLINE=1 run python3 -m src.score "runs/$RUN_ID/generations.jsonl" --config "$CONTROL_CONFIG" --overwrite
 HF_HUB_OFFLINE=1 run python3 -m src.check_run "runs/$RUN_ID" --config "$CONTROL_CONFIG" \
   || echo "[eval] check_run reported problems (see above)"
+
+# ---- 5 (comparison with the control run; reported, never fatal)
+CTL_ID="$(cfg_value "$CFG" job control_run_id)"
+if [ -f "runs/$CTL_ID/scored.jsonl" ] && [ -f "runs/$RUN_ID/scored.jsonl" ]; then
+  HF_HUB_OFFLINE=1 run python3 -m src.compare_runs "runs/$CTL_ID" "runs/$RUN_ID" --config "$CONTROL_CONFIG" \
+    > "runs/$RUN_ID/compare_with_$CTL_ID.md" 2>&1 \
+    && HF_HUB_OFFLINE=1 run python3 -m src.compare_trajectories "runs/$CTL_ID" "runs/$RUN_ID" --config "$CONTROL_CONFIG" \
+    > "runs/$RUN_ID/compare_with_${CTL_ID}_trajectories.md" 2>&1 \
+    && echo "[eval] comparison with $CTL_ID: runs/$RUN_ID/compare_with_$CTL_ID.md" \
+    || echo "[eval] comparison with $CTL_ID failed (see runs/$RUN_ID/compare_with_$CTL_ID*.md)"
+else
+  echo "[eval] control run $CTL_ID not scored yet: compare later with python3 -m src.compare_runs runs/$CTL_ID runs/$RUN_ID"
+fi
 echo "[eval] $(date -u +%FT%TZ) done: runs/$RUN_ID/summary.md"
 exit "$GEN"

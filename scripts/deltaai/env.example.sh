@@ -52,4 +52,15 @@ export BUILD_SLIME_TIME="03:30:00"
 # Experiment-3's 2B/1-GPU value. 3 h x 4 GPUs = at most 12 GPU-hours (only time used is charged);
 # a time-out would cost another queue wait. A rerun after the setup step passed skips conversion.
 export SLIME_SETUP_TIME="03:00:00"
-# (Times for the long training run and the trained-model evaluation are added when those jobs are ported.)
+# Training and evaluation (submit.sh train / setup-train / eval-trained; 4 GPUs each, so one hour of
+# limit = 4 GPU-hours at most). Defaults in submit.sh: 24 h / 30 h / 4 h. Uncomment to change them
+# once the smoke run's step times are known (ghx4 allows 48 h; a resubmitted run resumes).
+# export TRAIN_TIME="24:00:00"
+# export SETUP_TRAIN_TIME="30:00:00"
+# export EVAL_TRAINED_TIME="04:00:00"
+# Held node with code-server (submit.sh hold; charged the whole time it is held). Default 8 h.
+# export HOLD_TIME="08:00:00"
+# Optional: where install_code_server.sh puts code-server and its password (default ~/.gar_code_server),
+# and the login host printed in the SSH tunnel command (default dtai-login.delta.ncsa.illinois.edu).
+# export CODE_SERVER_HOME="$HOME/.gar_code_server"
+# export DELTAAI_LOGIN_HOST="dtai-login.delta.ncsa.illinois.edu"
