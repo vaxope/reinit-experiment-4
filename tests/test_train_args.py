@@ -253,6 +253,12 @@ def test_expected_resolved_follows_dapo_switches():
     assert exp["use_tis"] is False and exp["grpo_std_normalization"] is True
     off = expected_resolved(changed("algorithm", dynamic_sampling=False))
     assert off["dynamic_sampling_filter_path"] is None and "over_sampling_batch_size" not in off
+    # KL off: the unused estimator type is not compared (slime keeps its default k1; job 3688022),
+    # but both KL weights must be 0; with KL on, the type is compared too
+    assert al["use_kl_loss"] is False and "kl_loss_type" not in exp
+    assert exp["kl_loss_coef"] == 0 and exp["kl_coef"] == 0
+    kl = expected_resolved(changed("algorithm", use_kl_loss=True, kl_loss_coef=0.001))
+    assert kl["kl_loss_type"] == "k3" and kl["use_kl_loss"] is True
 
 
 # ---------------------------------------------------------------- separate GPUs

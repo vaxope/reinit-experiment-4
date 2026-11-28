@@ -548,7 +548,13 @@ def expected_resolved(cfg: dict) -> dict:
         "eps_clip": al["eps_clip"], "eps_clip_high": al["eps_clip_high"],
         "calculate_per_token_loss": al["per_token_loss"],
         "dynamic_sampling_filter_path": al["dynamic_sampling_filter"] if al["dynamic_sampling"] else None,
-        "use_kl_loss": al["use_kl_loss"], "kl_loss_type": al["kl_loss_type"], "kl_loss_coef": al["kl_loss_coef"],
+        "use_kl_loss": al["use_kl_loss"], "kl_loss_coef": al["kl_loss_coef"],
+        # the KL estimator is read only when the KL loss is on (slime loss.py), and --kl-loss-type is
+        # passed only then, so with KL off slime keeps its own unused default (k1; setup job 3688022)
+        **({"kl_loss_type": al["kl_loss_type"]} if al["use_kl_loss"] else {}),
+        # reward-level KL (slime --kl-coef, never passed): must stay at slime's 0, or slime would load a
+        # reference model and subtract a KL term from the reward
+        "kl_coef": 0.0,
         "entropy_coef": al["entropy_coef"], "use_tis": al["use_tis"],
         # GPU layout: separate GPUs, nothing offloaded (slime resolves offload_* to False)
         "colocate": False, "offload_train": False, "offload_rollout": False,
