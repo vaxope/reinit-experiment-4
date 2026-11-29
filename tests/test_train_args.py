@@ -446,9 +446,14 @@ def test_training_job_checks_flags_and_evaluates_with_the_training_control_confi
     setup, ctl, trn = (both.index("bash scripts/deltaai/slime_setup.sbatch"),
                        both.index("bash scripts/deltaai/serve_and_generate.sh --run-id \"$CTL_ID\""),
                        both.index("bash scripts/deltaai/train_reinit.sbatch"))
-    assert setup < ctl < trn                      # setup + smoke, then the control run, then training
+    # the control run first (review 2026-11-28: a setup/smoke failure must not keep the baseline from
+    # running), then setup + smoke, then training
+    assert ctl < setup < trn
     # the control run is capped and never stops the job (set +e around it, set -e after)
-    assert both.rindex("set +e", 0, ctl) > setup and both.index("set -e", ctl) < trn
+    assert both.rindex("set +e", 0, ctl) > both.index("slime_paths") and both.index("set -e", ctl) < setup
+    # a complete control run (check_run PASS on a scored run) is not served again on a retry
+    skip = both.index('if [ -f "runs/$CTL_ID/scored.jsonl" ]')
+    assert skip < ctl and both.index("python3 -m src.check_run", skip) < ctl
     assert 'timeout --signal=TERM --kill-after=120 "$((CTL_MAX_MIN * 60))"' in both
     # the smoke run is repeated when code/config changed since the commit its marker records
     assert 'git diff --quiet "$SMOKE_GIT" HEAD -- src configs scripts/deltaai' in both

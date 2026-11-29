@@ -10,8 +10,8 @@
 #         scripts/deltaai/submit.sh diag-attn        [--dry-run]   (TE attention-gradient diagnosis, 1 GPU, report only)
 #         scripts/deltaai/submit.sh train            [--dry-run]   (the long DAPO run, then the GPQA evaluation of
 #                                                                     its best checkpoint; needs both setup markers; 4 GPUs)
-#         scripts/deltaai/submit.sh setup-train      [--dry-run]   (slime-setup + smoke unless passed at this code, the
-#                                                                     4B control run, then train, in one job = one queue wait; 4 GPUs)
+#         scripts/deltaai/submit.sh setup-train      [--dry-run]   (the 4B control run first, then slime-setup + smoke
+#                                                                     unless passed at this code, then train, in one job = one queue wait; 4 GPUs)
 #         scripts/deltaai/submit.sh hold [SCRIPT [ARGS]] [--dry-run]   (hold a 4-GPU node with code-server; SCRIPT
 #                                                                     starts on arrival; retries run inside it without queueing:
 #                                                                     in_alloc.sh; charged while held; released when idle)
@@ -140,7 +140,7 @@ case "$KIND" in
   diag-attn) DESC="TE attention forward/backward vs PyTorch under 3 backends, 7 shapes (job 3680134 failure) + fla kernels at real 4B shapes; report only" ;;
   slime-setup) DESC="config checks + model -> Megatron + round trip + flag check + 2-step DAPO smoke run (2 training + 2 SGLang GPUs)" ;;
   train) DESC="DAPO training (2 training + 2 SGLang GPUs) until the evaluation reserve, then GPQA evaluation of the best checkpoint (4 model copies)" ;;
-  setup-train) DESC="slime-setup + smoke (skipped if passed at this code) + the 4B control run ([job] control_run_id) + train + evaluation, one queue wait" ;;
+  setup-train) DESC="the 4B control run ([job] control_run_id) first, then slime-setup + smoke (skipped if passed at this code) + train + evaluation, one queue wait" ;;
   hold) DESC="hold a 4-GPU node with code-server; on arrival run: ${JOB_ARGS[*]:-nothing}; retries inside it with in_alloc.sh. CHARGED WHILE HELD (released after success or when idle)" ;;
   eval-trained) DESC="convert + check + GPQA evaluation (198 x 4 x 3 modes, control settings) of checkpoint '${JOB_ARGS[0]}'" ;;
   *) DESC="${JOB_ARGS[*]}" ;;
