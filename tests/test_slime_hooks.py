@@ -14,6 +14,9 @@ from types import SimpleNamespace
 import src.slime_hooks as hooks
 
 SAMPLING = hooks.config()["sampling"]
+# slime's args as the hook reads them (router address, health-check timeout, top-p)
+ARGS = SimpleNamespace(sglang_router_ip="127.0.0.1", sglang_router_port=3000,
+                       rollout_health_check_timeout=30, rollout_top_p=SAMPLING["top_p"])
 
 
 def _install_fake_slime(calls):
@@ -33,16 +36,26 @@ def _install_fake_slime(calls):
     sr.load_processor = lambda *a, **k: "an image processor"
 
     async def generate(args, sample, sampling_params):
-        calls.append(dict(sampling_params))
+        # slime posts to http://{sglang_router_ip}:{sglang_router_port}/generate: record where
+        calls.append(dict(sampling_params, _url=f"http://{args.sglang_router_ip}:{args.sglang_router_port}"))
         return sample
     sr.generate = generate
-    for name in ("slime", "slime.data", "slime.rollout"):
+
+    sc = types.ModuleType("slime.backends.sglang_utils.server_control")
+
+    async def get_live_router_workers(router_url, *, timeout):   # the router's /workers, unsorted
+        assert router_url == "http://127.0.0.1:3000" and timeout == ARGS.rollout_health_check_timeout
+        return [{"id": "b", "url": "http://127.0.0.1:15002"}, {"id": "a", "url": "http://127.0.0.1:15000"}]
+    sc.get_live_router_workers = get_live_router_workers
+    for name in ("slime", "slime.data", "slime.rollout", "slime.backends", "slime.backends.sglang_utils"):
         sys.modules[name] = types.ModuleType(name)
     sys.modules["slime.data.data_source"], sys.modules["slime.rollout.sglang_rollout"] = ds, sr
+    sys.modules["slime.backends.sglang_utils.server_control"] = sc
 
 
 def _remove_fake_slime():
-    for name in ("slime.data.data_source", "slime.rollout.sglang_rollout", "slime.data", "slime.rollout", "slime"):
+    for name in ("slime.data.data_source", "slime.rollout.sglang_rollout", "slime.backends.sglang_utils.server_control",
+                 "slime.backends.sglang_utils", "slime.backends", "slime.data", "slime.rollout", "slime"):
         sys.modules.pop(name, None)
     importlib.reload(hooks)
 
@@ -81,9 +94,9 @@ def test_generate_sends_control_sampling_and_marks_split():
     try:
         importlib.reload(hooks)
         s = SimpleNamespace(metadata={"qid": "syn"})
-        asyncio.run(hooks.generate(None, s, slime_params(), evaluation=True))
+        asyncio.run(hooks.generate(ARGS, s, slime_params(), evaluation=True))
         assert calls[0]["presence_penalty"] == 1.5 and s.metadata["_split"] == "eval"
-        asyncio.run(hooks.generate(None, s, slime_params()))
+        asyncio.run(hooks.generate(ARGS, s, slime_params()))
         assert s.metadata["_split"] == "train"
     finally:
         _remove_fake_slime()
@@ -135,8 +148,8 @@ def test_smoke_forces_full_length_only_for_the_first_answer_of_the_first_groups(
         def s(g):
             return SimpleNamespace(metadata={}, group_index=g)
         for g in (0, 0, 1, 1, 2):               # two answers of groups 0 and 1, one of group 2
-            asyncio.run(hooks.generate(None, s(g), slime_params()))
-        asyncio.run(hooks.generate(None, s(5), slime_params(), evaluation=True))   # validation: never
+            asyncio.run(hooks.generate(ARGS, s(g), slime_params()))
+        asyncio.run(hooks.generate(ARGS, s(5), slime_params(), evaluation=True))   # validation: never
         forced = [c.get("ignore_eos", False) for c in calls]
         assert forced == [True, False, True, False, False, False], forced
         assert all(c["max_new_tokens"] == 32768 for c in calls)
@@ -153,3 +166,69 @@ def test_no_forcing_without_the_smoke_variable():
     assert os.environ.get(hooks.FORCE_ENV) is None
     importlib.reload(hooks)
     assert hooks.force_max_length(SimpleNamespace(group_index=0), evaluation=False) is False
+
+
+def test_requests_go_straight_to_one_engine_per_question():
+    """Smoke run 3692204r1129103434: upstream sglang-router 0.3.2 drops custom_params (and
+    spaces_between_special_tokens), so the hook posts to the engines the router lists."""
+    calls = []
+    _install_fake_slime(calls)
+    try:
+        importlib.reload(hooks)
+        for g in (0, 0, 1, 1, 2):
+            asyncio.run(hooks.generate(ARGS, SimpleNamespace(metadata={}, group_index=g, response_length=0), slime_params()))
+        urls = [c["_url"] for c in calls]
+        assert urls == ["http://127.0.0.1:15000"] * 2 + ["http://127.0.0.1:15002"] * 2 + ["http://127.0.0.1:15000"], urls
+        assert ARGS.sglang_router_port == 3000          # slime's own args are never changed
+        # the sampling params reach slime's generate unchanged, custom_params included
+        p = slime_params(custom_params={"return_top_p_token_ids": True})
+        asyncio.run(hooks.generate(ARGS, SimpleNamespace(metadata={}, group_index=0, response_length=0), p))
+        assert calls[-1]["custom_params"] == {"return_top_p_token_ids": True}
+        # validation samples have no group: their index decides
+        assert hooks.engine_for(["u0", "u1"], SimpleNamespace(group_index=None, index=3)) == "u1"
+    finally:
+        _remove_fake_slime()
+
+
+def test_direct_args_needs_host_and_port():
+    a = hooks.direct_args(ARGS, "http://127.0.0.1:15002")
+    assert (a.sglang_router_ip, a.sglang_router_port) == ("127.0.0.1", 15002) and ARGS.sglang_router_port == 3000
+    try:
+        hooks.direct_args(ARGS, "http://127.0.0.1")
+    except ValueError:
+        return
+    raise AssertionError("expected refusal")
+
+
+def test_training_answer_without_top_p_set_stops_at_once():
+    ok = SimpleNamespace(status=SimpleNamespace(value="completed"), response_length=5, rollout_top_p_token_ids=[1])
+    missing = SimpleNamespace(status=SimpleNamespace(value="completed"), response_length=5, rollout_top_p_token_ids=None)
+    aborted = SimpleNamespace(status=SimpleNamespace(value="aborted"), response_length=5, rollout_top_p_token_ids=None)
+    empty = SimpleNamespace(status=SimpleNamespace(value="completed"), response_length=0, rollout_top_p_token_ids=None)
+    hooks.check_top_p_replay(ARGS, ok)
+    hooks.check_top_p_replay(ARGS, aborted)
+    hooks.check_top_p_replay(ARGS, empty)
+    hooks.check_top_p_replay(SimpleNamespace(rollout_top_p=1.0), missing)   # top-p 1: slime needs no set
+    try:
+        hooks.check_top_p_replay(ARGS, missing)
+    except RuntimeError as e:
+        assert "top-p token set" in str(e)
+    else:
+        raise AssertionError("expected RuntimeError")
+    # through generate: a training answer without the set fails, a validation answer does not
+    calls = []
+    _install_fake_slime(calls)
+    try:
+        importlib.reload(hooks)
+        def s():
+            return SimpleNamespace(metadata={}, group_index=0, status=SimpleNamespace(value="completed"),
+                                   response_length=5, rollout_top_p_token_ids=None)
+        asyncio.run(hooks.generate(ARGS, s(), slime_params(), evaluation=True))
+        try:
+            asyncio.run(hooks.generate(ARGS, s(), slime_params()))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("expected RuntimeError")
+    finally:
+        _remove_fake_slime()

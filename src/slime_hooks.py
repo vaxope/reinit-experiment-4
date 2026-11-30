@@ -9,6 +9,20 @@ Purpose : two adjustments, through slime's documented extension points (no slime
      three equal [sampling] too, marks the sample as train or eval (for the rollout log), then
      calls slime's own generate. Everything else (token-id prompt, logprobs, abort handling) is
      slime's unchanged code.
+     It sends each request straight to one SGLang engine instead of through the router (smoke
+     run 3692204r1129103434, 2026-11-29): our image has upstream sglang-router 0.3.2 (slime's
+     own image uses an x86-only fork, configs/slime_container.toml). That router parses every
+     /generate body into its own typed struct and forwards the re-serialized copy, which has no
+     `custom_params` and no `spaces_between_special_tokens` (sglang_router-0.3.2
+     src/protocols/sampling_params.rs; src/routers/http/router.rs). Without `custom_params`
+     SGLang never returns the top-p token sets that slime needs whenever --rollout-top-p < 1
+     (slime/data/batch_builder.py: `assert sample.rollout_top_p_token_ids is not None`), and
+     without the second field the answers were decoded unlike the control run's (src/generate.py
+     sends spaces_between_special_tokens=False). The engine list comes from the router's
+     /workers (slime's own abort() uses the same list); all answers of one question go to the
+     same engine (its prefix cache), questions alternate between engines.
+     A training answer that still comes back without the top-p token set stops the run at once
+     with the reason, instead of after the whole first rollout.
 
   2. `TextOnlyDataSource` (--data-source-path src.slime_hooks.TextOnlyDataSource)
      Qwen3.5-2B ships an image processor. When slime finds one it assumes prompts are chat-message
@@ -27,8 +41,10 @@ Testing : tests/test_slime_hooks.py (with stand-in slime modules; slime is not i
 """
 from __future__ import annotations
 
+import copy
 import os
 import sys
+from urllib.parse import urlsplit
 
 from src.train_args import DEFAULT_TRAIN_CONFIG, load_train_config
 
@@ -39,6 +55,7 @@ ADDED_KEYS = ("min_p", "presence_penalty", "repetition_penalty")
 
 _CFG = None
 _ANNOUNCED = False
+_ENGINES = None   # SGLang engine URLs (from the router's /workers), fetched once
 # Smoke run only (scripts/deltaai/smoke_train.sh sets it from [smoke] force_max_len_groups): the
 # first answer of each of the first N training groups ignores the end-of-text token, so it runs to
 # max_new_tokens and step 1 trains on full-length sequences (worst-case memory). Unset = never.
@@ -94,7 +111,64 @@ async def generate(args, sample, sampling_params, evaluation=False):
         print(f"[slime_hooks] sampling params sent to SGLang: {shown}", flush=True)
         _ANNOUNCED = True
     from slime.rollout.sglang_rollout import generate as slime_generate  # slime's own function
-    return await slime_generate(args, sample, params)
+    url = engine_for(await engine_urls(args), sample)
+    out = await slime_generate(direct_args(args, url), sample, params)
+    if not evaluation:
+        check_top_p_replay(args, out)
+    return out
+
+
+async def engine_urls(args) -> list[str]:
+    """The SGLang engines' URLs, sorted, as the router lists them (fetched on the first call).
+    slime's abort() reads the same list (get_live_router_workers), so requests and aborts agree."""
+    global _ENGINES
+    if _ENGINES is None:
+        from slime.backends.sglang_utils.server_control import get_live_router_workers
+        router = f"http://{args.sglang_router_ip}:{args.sglang_router_port}"
+        workers = await get_live_router_workers(router, timeout=args.rollout_health_check_timeout)
+        urls = sorted(w["url"] for w in workers)
+        if not urls:
+            raise RuntimeError(f"the router at {router} lists no live SGLang engine")
+        _ENGINES = urls
+        print(f"[slime_hooks] requests go straight to the SGLang engines {urls} (not through the "
+              f"router, which drops custom_params)", flush=True)
+    return _ENGINES
+
+
+def engine_for(urls: list[str], sample) -> str:
+    """One engine per question: every answer of a group shares its prompt (prefix cache), and
+    consecutive groups alternate. Validation samples have no group: their index decides. Pure."""
+    key = getattr(sample, "group_index", None)
+    if key is None:
+        key = getattr(sample, "index", None) or 0
+    return urls[int(key) % len(urls)]
+
+
+def direct_args(args, url: str):
+    """A copy of slime's args whose 'router' address is the engine itself: slime's generate posts
+    to http://{sglang_router_ip}:{sglang_router_port}/generate. slime's args are not changed."""
+    parts = urlsplit(url)
+    if parts.hostname is None or parts.port is None:
+        raise ValueError(f"engine URL without host and port: {url!r}")
+    out = copy.copy(args)
+    out.sglang_router_ip, out.sglang_router_port = parts.hostname, parts.port
+    return out
+
+
+def check_top_p_replay(args, sample) -> None:
+    """slime needs SGLang's top-p token set for every trained token whenever --rollout-top-p < 1
+    (batch_builder.convert asserts it only after the whole rollout). Fail on the first answer
+    instead, with the reason. Aborted or empty answers are never trained, so they are skipped."""
+    if getattr(args, "rollout_top_p", 1.0) == 1.0 or isinstance(sample, list):
+        return
+    status = getattr(sample, "status", None)
+    if str(getattr(status, "value", status)).lower() == "aborted" or not getattr(sample, "response_length", 0):
+        return
+    if getattr(sample, "rollout_top_p_token_ids", None) is None:
+        raise RuntimeError(
+            "SGLang returned no top-p token set for a training answer (--rollout-top-p "
+            f"{args.rollout_top_p} needs it): the request lost custom_params.return_top_p_token_ids "
+            "or the image's SGLang lacks slime's sglang-top_p.patch")
 
 
 # ---------------------------------------------------------------- text-only data source
