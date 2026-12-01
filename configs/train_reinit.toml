@@ -29,8 +29,11 @@ name = "train_reinit_4b_dapo_v1"
 # Megatron's global seed | 1234 | slime default (`--seed`), as Experiment-3.
 seed = 1234
 # Steps to run (`--num-rollout`): one step = one batch of rollouts + one optimizer update.
-# 100 | Experiment-3 (user, 2026-11-17). The smoke test uses [smoke] steps instead.
-num_steps = 100
+# 40 | user, 2026-12-01 (was 100, Experiment-3): with saves every 10 steps, 40 steps = 4 saves
+# (~240 GB of disk_budget_gb); about as many steps as fit the ~17-21 h of training before the
+# Thursday deadline anyway (the time budget, [job], stops it earlier if steps are slow).
+# The smoke test uses [smoke] steps instead.
+num_steps = 40
 # The control run this training is compared with: its config must have the same model, revision,
 # chat template, sampling, answer rule and SGLang kernels (src/train_args.check_against_control).
 # configs/control.toml = the 4B control since 2026-11-27 (user: the 2B record need not be kept;
@@ -218,18 +221,19 @@ clip_grad = 1.0
 [eval]
 # Validation on the held-out SuperGPQA slice (300 questions; GPQA is never used here) | Experiment-3.
 # Works in-loop because training is synchronous ([hardware] rollout_mode).
-# Every 25 steps (was 10 in Experiment-3) | user, 2026-11-24 (disk fix) | must equal
-# [checkpoint] save_interval (src/pick_checkpoint.py): validation passes at steps 0/25/50/75/100.
-interval = 25
+# Every 10 steps | user, 2026-12-01 (was 25 from 2026-11-24; 10 in Experiment-3) | must equal
+# [checkpoint] save_interval (src/pick_checkpoint.py): validation passes at steps 0/10/20/30/40.
+interval = 10
 n_samples_per_prompt = 1
 max_response_len = 32768
 name = "supergpqa_val"
 
 [checkpoint]
-# Save every 25 steps (was 10) | user, 2026-11-24 | the quota: /projects/bgss holds 500 GB in
-# total, a 4B save with optimizer state is ~56-60 GB, so 10 saves (~600 GB) cannot fit; 100 steps
-# / 25 = 4 saves (~240 GB). Must equal [eval] interval.
-save_interval = 25
+# Save every 10 steps | user, 2026-12-01 (was 25 from 2026-11-24): step time is unmeasured, and at
+# 25 a step slower than ~45 min would leave the time-limited job with NO checkpoint to evaluate.
+# The quota: /projects/bgss holds 500 GB in total, a 4B save with optimizer state is ~56-60 GB, so
+# at most ~6 saves; 40 steps / 10 = 4 saves (~240 GB). Must equal [eval] interval.
+save_interval = 10
 # Size of one save, GB | 60 | ESTIMATE (4.2B params x (2 bf16 weights + 4 fp32 master + 8 fp32
 # Adam) = 59 GB) | the smoke run prints the measured size of its step-2 save next to this value.
 est_save_gb = 60
